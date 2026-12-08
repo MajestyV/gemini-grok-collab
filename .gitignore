@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.env
+*api_key*
+*state.json
+.DS_Store
