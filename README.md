@@ -12,10 +12,10 @@
 | 协同模式 | 适用场景 | 核心流程 | 防循环与安全机制 |
 | :--- | :--- | :--- | :--- |
 | **Mode A：工程执行与实现** | 编码实现、重构、脚本与实验运行、Bug 修复 | **Gemini 规划与任务拆解** → **Grok 执行与实现** → **Gemini 独立审查 Diff 与自跑测试** | 执行启用 `--always-approve` 并默认注入 `--deny` 护栏（拦截 `rm -rf`、`git push`、`git reset --hard`、`sudo`）；支持 `--worktree` 隔离改动；返工上限默认 **2 轮**（超限自动拦截，退出码 `3`） |
-| **Mode B：复杂研究路线讨论** | 架构选型、算法/方法对比、开放式研究 | **Round 0 盲独立提案**（防止双方互相锚定）→ **限轮交叉辩论**（复用会话与 Prompt Cache）→ **Gemini 整合报告** | 调研阶段强制只读（`--permission-mode dontAsk`，可读代码与查资料但禁止改文件）；默认最多 **2 轮**辩论（硬上限 **3 轮**）；检测到 `VERDICT: CONVERGED` 提前收敛，超轮次由脚本硬拦截（退出码 `3`） |
+| **Mode B：复杂研究路线讨论** | 架构选型、算法/方法对比、开放式研究 | **Round 0 盲独立提案**（防止双方互相锚定）→ **独立事实核查 + 限轮交叉辩论**（复用会话与 Prompt Cache）→ **Gemini 双轨交付（正式报告 + 对话框核心摘要）** | 调研阶段强制只读（`--permission-mode dontAsk` + `--no-plan` + `--no-subagents` + 默认 `--disallowed-tools Fetch` 防止无头权限中断）；默认 `--timeout 600`、`--max-turns 10`；默认最多 **2 轮**辩论（硬上限 **3 轮**）；检测到 `VERDICT: CONVERGED` 提前收敛，超轮次由脚本硬拦截（退出码 `3`） |
 | **Mode C：研究 → 实现闭环** | 需先定路线再落地的复杂任务 | 先跑 **Mode B** 确定最优路线 → 确认后转入 **Mode A** 拆解、实现与独立审查 | 同一 `state.json` 追踪全流程会话 ID、轮次与 Token 消耗 |
 
-**Mode B 整合报告固定包含**：问题定义与约束、双方初始路线对比、讨论轮次与收敛状态、**双方共识点（Agreements）**、**核心分歧点与权衡分析（Disagreements & Trade-offs）**，以及 **Gemini 推荐最优路线（可择优或融合）与可执行验证计划**。
+**Mode B 整合报告固定包含**：问题定义与约束、双方初始路线对比、讨论轮次与收敛状态、**双方共识点（Agreements）**、**核心分歧点与权衡分析（Disagreements & Trade-offs，含可证伪判定条件）**，以及 **Gemini 推荐最优路线（可择优或融合）与可执行验证计划**。对于长篇调研报告，采用**双轨交付**：输出完整 Markdown Artifact / 工作区文档的同时，**必须在对话框内直接呈现结构化的核心重点摘要**。
 
 ---
 
@@ -68,14 +68,22 @@ git clone https://github.com/<your-username>/<your-repo>.git ~/.gemini/config/sk
 
 ### 第 2 步：安全配置 Cursor / Grok API Key
 
-**切勿将 API Key 写入 Skill 文件或提交到 GitHub。** 推荐将其保存在独立且权限受限（`0600`）的本地凭据文件中，`grok_bridge.py` 会自动读取：
+**切勿将 API Key 写入 Skill 文件或提交到 GitHub。** 推荐将其保存在独立且权限受限的本地凭据文件中，`grok_bridge.py` 会自动读取：
 
+**Linux / macOS（bash/zsh）**：
 ```bash
 mkdir -p ~/.grok
 umask 077
 printf 'CURSOR_API_KEY=%s\n' '<你的_CURSOR_API_KEY>' > ~/.grok/cursor_api_key.env
 chmod 600 ~/.grok/cursor_api_key.env
 ```
+
+**Windows（PowerShell）**：
+```powershell
+New-Item -ItemType Directory -Force -Path "$HOME\.grok" | Out-Null
+Set-Content -Path "$HOME\.grok\cursor_api_key.env" -Value "CURSOR_API_KEY=<你的_CURSOR_API_KEY>" -Encoding utf8
+```
+> Windows 下请使用 `python` 调用 `grok_bridge.py`（脚本内置 UTF-8 编解码与 `grok.exe` / `cursor-agent.exe` 自动探测，无需额外配置即可安全处理中文与数学符号）。
 
 也可以通过环境变量或已登录会话认证（读取优先级从高到低）：
 1. 环境变量 `CURSOR_API_KEY`
@@ -138,10 +146,10 @@ python3 ~/.gemini/config/skills/gemini-grok-collab/scripts/grok_bridge.py status
 | 子命令 | 用途 | 关键特性 |
 | :--- | :--- | :--- |
 | `check [--live]` | 检查 CLI 路径、凭据来源与可选联网探活 | 不打印密钥内容 |
-| `propose` | Mode B Round 0：独立只读提案 | 创建 `state.json`，只读权限 `dontAsk`，默认 `--max-rounds 2`（硬上限 `3`） |
-| `debate` | Mode B Round 1..K：限轮交叉辩论 | 自动 `-r <session_id>` 复用上下文与缓存；超限或已收敛返回退出码 `3` |
+| `propose` | Mode B Round 0：独立只读提案 | 创建 `state.json`，强制 `dontAsk` + `--no-plan` + `--no-subagents` + 默认 `--disallowed-tools Fetch`（可 `--allow-fetch` 开启），默认 `--timeout 600`、`--max-turns 10`、`--max-rounds 2`（硬上限 `3`） |
+| `debate` | Mode B Round 1..K：限轮交叉辩论 | 自动 `-r <session_id>` 复用上下文与缓存；沿用只读与防 `Fetch` 机械护栏；超限或已收敛返回退出码 `3` |
 | `exec` | Mode A：实现执行与 `--revision` 定向返工 | `--always-approve` + 安全 `--deny` 护栏；支持 `--worktree`；返工上限默认 `2` 轮 |
-| `status` | 汇总协同进度、会话 ID 与 Token 统计 | 纯本地只读查询 |
+| `status` | 汇总协同进度、分轮耗时、会话 ID 与 Token（含 reasoning）统计 | 纯本地只读查询 |
 
 ---
 

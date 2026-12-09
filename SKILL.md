@@ -29,11 +29,15 @@ Detailed prompt & report templates live in:
 
 1. **Default Model**: `grok-4.7` with `--effort high` (override via `--model`, `--effort`, or env vars `GROK_COLLAB_MODEL` / `GROK_COLLAB_EFFORT`).
 2. **Credentials**: `grok_bridge.py` automatically loads `CURSOR_API_KEY` from the environment or `~/.grok/cursor_api_key.env` (`0600`). Never hardcode, echo, or paste API keys into commands, prompts, or reports.
-3. **Sandbox Handling**:
-   - Local work (reading code, writing prompt files, `grok_bridge.py check`, `grok_bridge.py status`, running tests/diffs) runs inside the standard sandbox (`BypassSandbox: false`).
-   - Networked Grok calls (`check --live`, `propose`, `debate`, `exec`) require outbound API access; if sandboxed execution blocks network access, run the single `python3 .../grok_bridge.py <subcmd> ...` call with `BypassSandbox: true`.
-4. **Keep User Workspace Clean**: Store prompt briefs, Grok raw outputs, and `state.json` under the conversation scratch directory (`<appDataDir>/brain/<conversation-id>/scratch/collab-<slug>/`), never as untracked clutter inside the user's git repository.
-5. **Command Shape**: Invoke `python3 ~/.gemini/config/skills/gemini-grok-collab/scripts/grok_bridge.py <subcmd> ...` directly with literal paths (no shell chains or `$(...)`) so commands remain clean and cleanly approvable.
+3. **Sandbox & OS Handling**:
+   - Local work (reading code, writing prompt files, `grok_bridge.py status`, running tests/diffs) runs inside the standard sandbox (`BypassSandbox: false`).
+   - Networked Grok calls (`check --live`, `propose`, `debate`, `exec`) require outbound API access; on Windows, the standard sandbox may also block access to `~/.grok/bin/grok.exe` and `~/.grok/cursor_api_key.env`. If sandboxed execution blocks binary/credential/network access, run the single `grok_bridge.py <subcmd> ...` call with `BypassSandbox: true`.
+   - **Windows UTF-8 & Python Command**: On Windows, invoke `python` (or `python -X utf8` for extra safety; `grok_bridge.py` now forces UTF-8 decoding/encoding internally so Chinese text and math/Unicode symbols do not fail on GBK/cp936 consoles).
+4. **Headless Read-Only Mechanical Guards & Timeout Budget**:
+   - Under `--permission-mode dontAsk` (`propose` / `debate`), Grok CLI allows `WebSearch` but aborts if Grok calls direct URL `Fetch`. `grok_bridge.py` now **mechanically removes `Fetch`** via `--disallowed-tools Fetch` (plus `--no-plan` and `--no-subagents`) by default and injects a bounded `WebSearch` budget into prompts — preventing `Fetch` permission crashes and nested-subagent stalls even with `--raw-prompt`. Use `--allow-fetch` (passes `--allow Fetch`) or `--allow-subagents` only if explicitly needed.
+   - High-effort (`effort=high`) live-search research with `grok-4.7` typically takes **3–7 minutes** for Round 0 and **2–4 minutes** per debate round. Default research limits are `--timeout 600` and `--max-turns 10` (avoiding 300s timeouts and endless web-search loops); set `NotificationTimeoutSeconds: 600` when calling `run_command`.
+5. **Keep User Workspace Clean**: Store prompt briefs, Grok raw outputs, and `state.json` under the conversation scratch directory (`<appDataDir>/brain/<conversation-id>/scratch/collab-<slug>/`), never as untracked clutter inside the user's git repository. (Polished final deliverables requested for a reports workspace may be written there cleanly.)
+6. **Command Shape**: Invoke `python3` (Linux/macOS) or `python` (Windows) with the literal path to `grok_bridge.py <subcmd> ...` directly (no shell chains or `$(...)`) so commands remain clean and cleanly approvable.
 
 ---
 
@@ -120,14 +124,15 @@ python3 ~/.gemini/config/skills/gemini-grok-collab/scripts/grok_bridge.py propos
 ```
 
 ### Step B2 — Rounds 1..K: Bounded Cross-Critique
-1. Compare `gemini_r0.md` and `grok_r0.md`.
+1. **Independent Fact-Check Before Critique**: Before conceding or challenging, independently verify Grok's decisive empirical claims (benchmark numbers, paper results, license/compliance terms, or codebase facts) via `search_web` or local inspection. Adopt verified corrections explicitly and reject unverified/erroneous claims with counter-evidence.
+2. Compare `gemini_r0.md` and `grok_r0.md`.
    - If both proposals already agree on the core technical route and only differ on trivial details, skip debate (0 rounds) and go straight to Step B3!
-2. Otherwise, write `<scratch>/gemini_debate_r1.md` containing:
+3. Otherwise, write `<scratch>/gemini_debate_r1.md` containing:
    - Gemini's Round 0 route (concise summary)
    - Specific strengths Gemini agrees with in Grok's route
    - Targeted technical challenges / blind spots / counter-evidence against Grok's route
-   - Specific questions where evidence/trade-offs diverge
-3. Run Round 1 debate (automatically resumes Grok's research session in the same `--cwd`):
+   - Specific questions (and falsifiable decision criteria) where evidence/trade-offs diverge
+4. Run Round 1 debate (automatically resumes Grok's research session in the same `--cwd`):
 
 ```bash
 python3 ~/.gemini/config/skills/gemini-grok-collab/scripts/grok_bridge.py debate \
@@ -136,20 +141,24 @@ python3 ~/.gemini/config/skills/gemini-grok-collab/scripts/grok_bridge.py debate
   --out /path/to/scratch/grok_debate_r1.md
 ```
 
-4. Check the JSON response fields: `verdict`, `debate_status`, `should_synthesize_now`, `remaining_debate_rounds`.
+5. Check the JSON response fields: `verdict`, `debate_status`, `should_synthesize_now`, `remaining_debate_rounds`.
    - If `should_synthesize_now` is `true` → proceed immediately to **Step B3**.
-   - If `false` AND genuine unresolved technical disagreement with new angles remains → write `<scratch>/gemini_debate_r2.md` focused **strictly on unresolved points** (do not re-litigate settled points) and run `debate` one final time.
+   - If `false` AND genuine unresolved technical disagreement with new angles remains → independently verify any new claims, write `<scratch>/gemini_debate_r2.md` focused **strictly on unresolved points** (do not re-litigate settled points, and state falsification gates), and run `debate` one final time.
    - If arguments are merely repeating → stop early and proceed to **Step B3**.
 
-### Step B3 — Gemini Final Synthesis & Recommendation
-Synthesize the full record into a clear, objective decision report (write as a Markdown Artifact for long research reports, or directly in chat for concise topics). Use the exact structure in [prompt-templates.md](./references/prompt-templates.md#template-6-gemini-final-synthesis-report-mode-b), ensuring EVERY report explicitly includes:
+### Step B3 — Gemini Final Synthesis & Dual Delivery
+Synthesize the full record into a clear, objective decision report using the exact structure in [prompt-templates.md](./references/prompt-templates.md#template-6-gemini-final-synthesis-report-mode-b), ensuring EVERY report explicitly includes:
 
 1. **问题定义与约束 (Problem & Constraints)**
 2. **双方初始路线对比 (Gemini vs. Grok Route Overview)**
-3. **讨论轮次与收敛状态 (Debate Rounds & Convergence Status)** — e.g. `1/2（提前收敛）` or `2/2（达到上限后整合）`
+3. **讨论轮次与收敛状态 (Debate Rounds & Convergence Status)** — e.g. `1/2（提前收敛）` or `2/2（收敛 / CONVERGED）` or `2/2（达到上限后整合）`
 4. **双方共识点 (Points of Agreement)**
-5. **核心分歧点与权衡分析 (Points of Disagreement & Trade-offs)** — fairly presenting both Gemini's and Grok's strongest arguments and the exact assumptions/metrics that distinguish them
-6. **Gemini 最终推荐最优路线 (Recommended Optimal Route)** — selecting Gemini's route, Grok's route, or a clearly justified **hybrid route**, with concrete risk mitigations, verification criteria, and actionable next steps (offering to execute via Mode A if appropriate).
+5. **核心分歧点与权衡分析 (Points of Disagreement & Trade-offs)** — fairly presenting both Gemini's and Grok's strongest arguments and the exact assumptions/metrics/falsifiers that distinguish them
+6. **Gemini 最终推荐最优路线 (Recommended Optimal Route)** — selecting Gemini's route, Grok's route, or a clearly justified **hybrid route**, with concrete risk mitigations, verification gates, and actionable next steps (offering to execute via Mode A if appropriate).
+
+**Mandatory Dual Delivery for Long Research Reports**:
+- **Formal Report**: Write the full detailed report as a Markdown Artifact (and also save a clean deliverable copy in the user's report workspace when appropriate).
+- **Inline Chat Highlights (Required)**: NEVER respond with only bare file links! Directly present a well-structured, high-signal executive summary in the chat response itself — covering core conclusions, key comparative takeaways/tables, major Gemini vs. Grok consensus & resolved trade-offs, and the recommended optimal route + next-step decisions — so the user gets immediate value in chat while retaining the full report for deep reading and archiving.
 
 ---
 
@@ -173,7 +182,7 @@ python3 ~/.gemini/config/skills/gemini-grok-collab/scripts/grok_bridge.py status
 | Code | Meaning | Required Action |
 | :--- | :--- | :--- |
 | `0` | Success | Read JSON `result`, `session_id`, `usage`, and `should_synthesize_now` |
-| `1` | Grok CLI / API error | Inspect `error` & `stderr`; retry once if transient network error, else report to user |
-| `2` | Invalid arguments / missing file / missing auth | Fix flags or check `~/.grok/cursor_api_key.env` |
+| `1` | Grok CLI / API error | Inspect `error` & `stderr`. If `stderr` shows `permission required: Fetch: ...` under `dontAsk`, ensure `--allow-fetch` is omitted (default mechanically strips `Fetch` via `--disallowed-tools Fetch`) and retry once; if transient network error, retry once, else report to user |
+| `2` | Invalid arguments / missing file / missing auth | Fix flags, check `~/.grok/cursor_api_key.env`, or on Windows retry with `BypassSandbox: true` if sandbox hid `~/.grok/bin/grok.exe` |
 | `3` | Round limit or convergence guard triggered | **Do not retry.** Proceed directly to Gemini Synthesis (Mode B) or direct fix / user escalation (Mode A) |
-| `124` | Execution timeout | Break the task into smaller subtasks or raise `--timeout` / `--max-turns` |
+| `124` | Execution timeout | Raise `--timeout` (e.g., `600`s) and tighten `--max-turns` (e.g., `8–10`) + WebSearch budget, or break the task into smaller subtasks |

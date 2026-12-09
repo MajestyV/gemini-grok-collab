@@ -39,6 +39,8 @@ Before invoking `grok_bridge.py propose`, write Gemini's own blind proposal to `
 
 ## Template 2: Round 1 Cross-Critique Prompt (Gemini → Grok)
 
+> **Pre-Critique Rule**: Independently fact-check Grok's decisive empirical claims (benchmarks, papers, licenses, or code facts) via `search_web` or file inspection before adopting or challenging them.
+
 Write `<scratch>/gemini_debate_r1.md`:
 
 ```markdown
@@ -57,7 +59,7 @@ Write `<scratch>/gemini_debate_r1.md`:
 2. **<Issue / Divergence 2>**: <...>
 
 ### Key Questions to Resolve
-- <Targeted technical question whose answer determines the better route>
+- <Targeted technical question and falsifiable criterion/metric whose answer determines the better route>
 ```
 
 ---
@@ -137,7 +139,9 @@ Report the exact updated outputs.
 
 ## Template 6: Gemini Final Synthesis Report (Mode B)
 
-Present this structure to the user (directly in chat or as an Artifact for long reports):
+**Dual-Delivery Rule**: For substantial research/architecture reports, write the complete Template 6 report as a Markdown Artifact (and optionally a clean file in the user's report directory) **AND always present a structured inline executive summary directly in the chat response** (covering headline conclusions, key comparison highlights, core consensus & resolved disagreements, optimal recommended route, and open decisions/next steps). Never leave the user with only bare file links.
+
+Present this structure in the report (or directly in chat for concise topics):
 
 ```markdown
 # 多智能体协同技术路线整合报告：<主题>

@@ -38,9 +38,9 @@ HARD_MAX_DEBATE_ROUNDS = 3
 DEFAULT_MAX_REVIEW_ROUNDS = 2
 HARD_MAX_REVIEW_ROUNDS = 3
 
-DEFAULT_RESEARCH_MAX_TURNS = 15
+DEFAULT_RESEARCH_MAX_TURNS = 10
 DEFAULT_EXEC_MAX_TURNS = 35
-DEFAULT_RESEARCH_TIMEOUT = 300
+DEFAULT_RESEARCH_TIMEOUT = 600
 DEFAULT_EXEC_TIMEOUT = 600
 
 DEFAULT_EXEC_DENY_RULES = [
@@ -60,6 +60,11 @@ def utc_now() -> str:
 
 
 def emit_json(payload: dict[str, Any], exit_code: int = 0) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     sys.exit(exit_code)
 
@@ -69,9 +74,13 @@ def resolve_grok_bin(explicit: str | None = None) -> str:
         explicit,
         os.environ.get("GROK_CLI_BIN"),
         shutil.which("grok"),
+        shutil.which("grok.exe"),
         shutil.which("cursor-agent"),
-        os.path.expanduser("~/.local/bin/grok"),
+        shutil.which("cursor-agent.exe"),
+        os.path.expanduser("~/.grok/bin/grok.exe"),
         os.path.expanduser("~/.grok/bin/grok"),
+        os.path.expanduser("~/.local/bin/grok.exe"),
+        os.path.expanduser("~/.local/bin/grok"),
     ]
     for candidate in candidates:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
@@ -181,6 +190,8 @@ def git_changed_files(cwd: str) -> list[str] | None:
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
         if proc.returncode != 0:
@@ -210,6 +221,8 @@ def invoke_grok(
     timeout_secs: int,
     resume_session_id: str | None = None,
     no_web: bool = False,
+    allow_fetch: bool = False,
+    allow_subagents: bool = False,
     with_memory: bool = False,
     deny_rules: list[str] | None = None,
     worktree: str | None = None,
@@ -244,9 +257,15 @@ def invoke_grok(
             cmd.extend(["-r", resume_session_id])
 
         if mode in ("propose", "debate"):
-            cmd.extend(["--permission-mode", "dontAsk"])
+            cmd.extend(["--permission-mode", "dontAsk", "--no-plan"])
+            if not allow_subagents:
+                cmd.append("--no-subagents")
             if no_web:
                 cmd.append("--disable-web-search")
+            elif allow_fetch:
+                cmd.extend(["--allow", "Fetch"])
+            else:
+                cmd.extend(["--disallowed-tools", "Fetch"])
         elif mode == "exec":
             cmd.append("--always-approve")
             for rule in deny_rules or []:
@@ -266,6 +285,8 @@ def invoke_grok(
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout_secs,
             )
         except subprocess.TimeoutExpired:
@@ -356,14 +377,29 @@ def invoke_grok(
                 pass
 
 
-def build_propose_prompt(user_prompt: str, raw: bool) -> str:
+def build_propose_prompt(
+    user_prompt: str, raw: bool, no_web: bool = False, allow_fetch: bool = False
+) -> str:
     if raw:
         return user_prompt
+    if no_web:
+        web_guard = ""
+    elif allow_fetch:
+        web_guard = (
+            "Research budget: keep web queries/fetches concise (at most 4–6 targeted lookups) "
+            "so you complete well within turn and timeout limits.\n\n"
+        )
+    else:
+        web_guard = (
+            "Headless tool constraint: You may use WebSearch (budget at most 4–6 targeted queries); "
+            "direct URL Fetch is disabled in read-only mode so rely on WebSearch and local inspection.\n\n"
+        )
     return (
         "You are participating in a multi-agent technical research collaboration with Gemini "
         "(you are Grok, operating in READ-ONLY research mode — do not attempt to modify files).\n"
         "This is Round 0 (Independent Proposal). Formulate your own rigorous, independent "
         "technical route based on the problem and codebase/evidence.\n\n"
+        f"{web_guard}"
         "Structure your response clearly with these sections:\n"
         "1. Core Technical Route & Hypothesis\n"
         "2. Step-by-Step Methodology / Architecture\n"
@@ -376,10 +412,26 @@ def build_propose_prompt(user_prompt: str, raw: bool) -> str:
 
 
 def build_debate_prompt(
-    user_prompt: str, round_num: int, max_rounds: int, raw: bool
+    user_prompt: str,
+    round_num: int,
+    max_rounds: int,
+    raw: bool,
+    no_web: bool = False,
+    allow_fetch: bool = False,
 ) -> str:
     if raw:
         return user_prompt
+    if no_web:
+        web_guard = ""
+    elif allow_fetch:
+        web_guard = (
+            "Research budget: use web lookups only if needed (at most 2–4 targeted checks).\n\n"
+        )
+    else:
+        web_guard = (
+            "Headless tool constraint: Use WebSearch only if needed (at most 2–4 targeted queries); "
+            "direct URL Fetch is disabled in read-only mode.\n\n"
+        )
     final_note = (
         "THIS IS THE FINAL DEBATE ROUND. Focus strictly on unresolved disagreements, "
         "state your final technical position clearly, and name the exact experiment or "
@@ -391,6 +443,7 @@ def build_debate_prompt(
     return (
         f"Multi-Agent Technical Debate — Round {round_num}/{max_rounds} (READ-ONLY mode).\n"
         f"{final_note}\n\n"
+        f"{web_guard}"
         "Structure your reply with these exact sections:\n"
         "1. Points of Agreement (what you agree with in Gemini's route/critique)\n"
         "2. Points of Disagreement & Technical Justification (specific objections + evidence)\n"
@@ -492,7 +545,9 @@ def cmd_propose(args: argparse.Namespace) -> None:
     model = args.model or DEFAULT_MODEL
     effort = args.effort or DEFAULT_EFFORT
     raw_prompt = read_prompt_text(args.prompt, args.prompt_file)
-    full_prompt = build_propose_prompt(raw_prompt, args.raw_prompt)
+    full_prompt = build_propose_prompt(
+        raw_prompt, args.raw_prompt, no_web=args.no_web, allow_fetch=args.allow_fetch
+    )
 
     resp = invoke_grok(
         grok_bin=grok_bin,
@@ -505,6 +560,8 @@ def cmd_propose(args: argparse.Namespace) -> None:
         max_turns=args.max_turns,
         timeout_secs=args.timeout,
         no_web=args.no_web,
+        allow_fetch=args.allow_fetch,
+        allow_subagents=args.allow_subagents,
         with_memory=args.with_memory,
     )
 
@@ -639,7 +696,14 @@ def cmd_debate(args: argparse.Namespace) -> None:
     effort = args.effort or state.get("effort") or DEFAULT_EFFORT
 
     raw_prompt = read_prompt_text(args.prompt, args.prompt_file)
-    full_prompt = build_debate_prompt(raw_prompt, next_round, max_rounds, args.raw_prompt)
+    full_prompt = build_debate_prompt(
+        raw_prompt,
+        next_round,
+        max_rounds,
+        args.raw_prompt,
+        no_web=args.no_web,
+        allow_fetch=args.allow_fetch,
+    )
 
     resp = invoke_grok(
         grok_bin=grok_bin,
@@ -653,6 +717,8 @@ def cmd_debate(args: argparse.Namespace) -> None:
         timeout_secs=args.timeout,
         resume_session_id=session_id,
         no_web=args.no_web,
+        allow_fetch=args.allow_fetch,
+        allow_subagents=args.allow_subagents,
         with_memory=args.with_memory,
     )
 
@@ -878,11 +944,37 @@ def cmd_status(args: argparse.Namespace) -> None:
     total_in = 0
     total_out = 0
     total_cache = 0
+    total_reasoning = 0
+    total_duration_ms = 0
+    rounds_summary: list[dict[str, Any]] = []
     for item in state.get("history", []):
         u = item.get("usage") or {}
-        total_in += int(u.get("input_tokens") or 0)
-        total_out += int(u.get("output_tokens") or 0)
-        total_cache += int(u.get("cache_read_input_tokens") or 0)
+        in_tok = int(u.get("input_tokens") or 0)
+        out_tok = int(u.get("output_tokens") or 0)
+        cache_tok = int(u.get("cache_read_input_tokens") or 0)
+        reason_tok = int(u.get("reasoning_tokens") or 0)
+        dur_ms = int(item.get("duration_ms") or 0)
+        total_in += in_tok
+        total_out += out_tok
+        total_cache += cache_tok
+        total_reasoning += reason_tok
+        total_duration_ms += dur_ms
+        rounds_summary.append(
+            {
+                "phase": item.get("phase"),
+                "round": item.get("round")
+                if item.get("round") is not None
+                else item.get("review_round"),
+                "verdict": item.get("verdict"),
+                "duration_ms": dur_ms,
+                "tokens": {
+                    "uncached_input": in_tok,
+                    "cache_read_input": cache_tok,
+                    "output": out_tok,
+                    "reasoning": reason_tok,
+                },
+            }
+        )
 
     debate_round = int(state.get("debate_round", 0))
     max_debate = int(state.get("max_debate_rounds", DEFAULT_MAX_DEBATE_ROUNDS))
@@ -907,11 +999,14 @@ def cmd_status(args: argparse.Namespace) -> None:
             "max_review_rounds": max_review,
             "remaining_review_rounds": max(0, max_review - review_round),
             "history_count": len(state.get("history", [])),
+            "total_duration_ms": total_duration_ms,
             "aggregate_tokens": {
                 "uncached_input": total_in,
                 "cache_read_input": total_cache,
                 "output": total_out,
+                "reasoning": total_reasoning,
             },
+            "rounds": rounds_summary,
         },
         exit_code=0,
     )
@@ -982,6 +1077,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_prop.add_argument("--max-turns", type=int, default=DEFAULT_RESEARCH_MAX_TURNS)
     p_prop.add_argument("--timeout", type=int, default=DEFAULT_RESEARCH_TIMEOUT)
+    p_prop.add_argument(
+        "--allow-fetch",
+        action="store_true",
+        help="Allow direct URL Fetch tool in read-only mode (disabled by default via --disallowed-tools Fetch to prevent dontAsk aborts)",
+    )
+    p_prop.add_argument(
+        "--allow-subagents",
+        action="store_true",
+        help="Allow Grok to spawn nested subagents during research (disabled by default via --no-subagents)",
+    )
     p_prop.set_defaults(func=cmd_propose)
 
     p_deb = sub.add_parser(
@@ -993,6 +1098,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_deb.add_argument("--resume", default=None, help="Override session ID to resume")
     p_deb.add_argument("--max-turns", type=int, default=DEFAULT_RESEARCH_MAX_TURNS)
     p_deb.add_argument("--timeout", type=int, default=DEFAULT_RESEARCH_TIMEOUT)
+    p_deb.add_argument(
+        "--allow-fetch",
+        action="store_true",
+        help="Allow direct URL Fetch tool in read-only mode (disabled by default via --disallowed-tools Fetch)",
+    )
+    p_deb.add_argument(
+        "--allow-subagents",
+        action="store_true",
+        help="Allow Grok to spawn nested subagents during debate (disabled by default via --no-subagents)",
+    )
     p_deb.add_argument(
         "--override-converged",
         action="store_true",
