@@ -96,10 +96,16 @@ Write `<scratch>/task_<n>.md`:
 <Exact desired outcome>
 
 ## Scope & Files
+- Keep each batch compact (typically ≤ 5–8 tightly coupled files).
 - Target files to edit/create:
   - `<path/to/file1>` — <what to change>
   - `<path/to/file2>` — <what to create>
 - Do NOT modify: <files or modules outside scope>
+- Write target files promptly (start writing by turn 2–4; key style/interface excerpts are embedded below so you do not need to re-read the entire repository).
+- Cross-OS note (when running Windows `grok.exe` from WSL2): write UTF-8 with Unix LF (`\n`), do NOT create POSIX symlinks via Windows tools, and defer Linux/conda test execution to Gemini (or pass `--no-shell` + `--accept-cmd`).
+
+## Embedded Interface / Style Excerpts (Provided by Gemini)
+- <Paste concise relevant signatures, style rules, or existing patterns here>
 
 ## Technical Specification & Contracts
 - <Function signatures, data schemas, algorithms, parameters, or edge cases>
@@ -179,5 +185,24 @@ Present this structure in the report (or directly in chat for concise topics):
   - ...
 - **可执行验证计划与下一步**：
   1. ...
-  2. （可选）如确认此路线，可立即进入 **Mode A（Gemini 拆解 → Grok 实现 → Gemini 审查）** 落地执行。
+  2. （可选）如确认此路线，可立即进入 **Mode A（Gemini 拆解 → Grok 实现 → Gemini 审查）** 落地执行（或通过 `exec --from-research` 复用 Mode B 缓存）。
+```
+
+---
+
+## Template 7: Reverse Adversarial Code Review (`review` Subcommand)
+
+Use when Gemini implemented changes directly (e.g., tightly coupled packages or after a Mode A circuit breaker) and wants Grok to audit the diff read-only. Write `<scratch>/review_focus.md` (optional alongside `--git-diff` or `--diff-file`):
+
+```markdown
+# Reverse Code Review Brief: <Module / Change Title>
+
+## Context & Design Contract
+- Goal of changes: <...>
+- Non-negotiable invariants (compatibility, scientific/numerical accuracy, OS portability, security): <...>
+
+## Specific Audit Questions
+1. Are there any subtle edge cases, race conditions, path/OS bugs, or API mismatches?
+2. Are any tests missing or overly coupled to one environment?
+3. Are there any unintended side effects outside the intended scope?
 ```

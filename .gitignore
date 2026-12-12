@@ -3,4 +3,6 @@ __pycache__/
 *.env
 *api_key*
 *state.json
+*.trace.jsonl
+*.grok-debug.log
 .DS_Store
